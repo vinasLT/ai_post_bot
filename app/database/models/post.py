@@ -47,7 +47,9 @@ class Post(Base):
 
     request_id: Mapped[int] = mapped_column(ForeignKey('request_filters.id'), nullable=False)
 
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.now(UTC))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
 
     request: Mapped["RequestFilters"] = relationship(
         "RequestFilters",

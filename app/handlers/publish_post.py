@@ -1,6 +1,7 @@
 from aiogram import Router, F
 from aiogram.types import CallbackQuery
 
+from app.database.crud.post import PostService
 from app.database.crud.user import UserService
 from app.database.db.session import get_db
 from app.database.models.generation_job import GenerationJobType
@@ -16,8 +17,15 @@ async def publish_post(query: CallbackQuery, callback_data: PostThisPostCallback
         async with get_db() as db:
             user_service = UserService(db)
             user = await user_service.get_by_telegram_id(str(query.from_user.id))
+            post = await PostService(db).get(callback_data.post_id)
         if user is None:
             await query.answer("User not found", show_alert=True)
+            return
+        if post is None:
+            await query.answer(
+                "This post is no longer available. Generate it again.",
+                show_alert=True,
+            )
             return
         data = {
             'post_id': callback_data.post_id

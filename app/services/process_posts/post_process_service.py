@@ -1,13 +1,13 @@
 import asyncio
-from typing import Any, List
+from typing import Any
 
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import InputMediaPhoto
 
 from app.database.crud.user import UserService
 from app.database.db.session import get_db
 from app.keyboards.inline.post_this_post import post_this_post_keyboard
 from app.core.bot import bot
+from app.services.telegram_album import send_album
 
 
 class PostProcessService:
@@ -29,17 +29,11 @@ class PostProcessService:
         posts = self.payload.get('posts') or []
         message_id = self.payload.get('message_id')
         for post in posts:
-            images: List[str] = post.get('images') or []
+            images: list[str] = post.get('images') or []
             text: str = post.get('text') or ''
             keyboard = post_this_post_keyboard(post_id=post.get('post_id'), request_id=self.request_id,
                                                is_manual_generation=message_id is not None)
             if images:
-                media_group = []
-                for i, image_url in enumerate(images):
-                    if i == 0:
-                        media_group.append(InputMediaPhoto(media=image_url, caption=text, parse_mode="HTML"))
-                    else:
-                        media_group.append(InputMediaPhoto(media=image_url))
                 if message_id:
                     try:
                         await asyncio.sleep(1)
@@ -47,7 +41,12 @@ class PostProcessService:
                     except Exception:
                         pass
                 await asyncio.sleep(1)
-                await bot.send_media_group(chat_id=user.telegram_id, media=media_group)
+                await send_album(
+                    bot,
+                    chat_id=user.telegram_id,
+                    images=images,
+                    caption=text,
+                )
                 await asyncio.sleep(1)
                 await bot.send_message(chat_id=user.telegram_id, text="👆", reply_markup=keyboard)
             elif text:

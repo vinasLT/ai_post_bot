@@ -19,6 +19,12 @@ from app.services.post_generation.post_delivery_service import PostDeliveryServi
 POLL_INTERVAL_SECONDS = 2.0
 
 
+def _require_post(post, post_id: int):
+    if post is None:
+        raise ValueError(f"Post {post_id} is no longer available")
+    return post
+
+
 async def _handle_with_filters(payload: dict[str, Any]) -> None:
     await run_flow(
         Filters(**payload["filters"]),
@@ -43,7 +49,7 @@ async def _handle_add_comment(payload: dict[str, Any]) -> None:
     editable_message_id = payload["editable_message_id"]
     async with get_db() as db:
         post_service = PostService(db)
-        post = await post_service.get(post_id)
+        post = _require_post(await post_service.get(post_id), post_id)
         await post_service.update(post_id, PostUpdate(comment=comment))
         serialized = GeneratePostUtils.generate_response_for_user([post])
         data = {
@@ -61,9 +67,9 @@ async def _handle_generate_image(payload: dict[str, Any]) -> None:
     user_uuid = payload["user_uuid"]
     async with get_db() as db:
         post_service = PostService(db)
-        post = await post_service.get(post_id)
+        post = _require_post(await post_service.get(post_id), post_id)
         request_id = post.request_id
-        images = post.images.split(",")
+        images = (post.images or "").split(",")
         text = SerializePost(post).serialize(for_image=True)
         image = build_post(images[:3], text, font_size=30, line_h=40)
     await PostDeliveryService.send_image_generated(
@@ -81,11 +87,11 @@ async def _handle_publish_post(payload: dict[str, Any]) -> None:
     post_id = payload["post_id"]
     async with get_db() as db:
         post_service = PostService(db)
-        post = await post_service.get(post_id)
+        post = _require_post(await post_service.get(post_id), post_id)
         await post_service.update(post_id, PostUpdate(is_posted=True))
         serializer = SerializePost(post)
         forum_payload = {
-            "images": post.images.split(",")[:3],
+            "images": (post.images or "").split(",")[:3],
             "texts_by_language": serializer.texts_by_language_for_publish(),
         }
     await PostDeliveryService.publish_to_forum(forum_payload)

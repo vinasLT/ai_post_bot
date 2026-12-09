@@ -6,7 +6,6 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode
 
 from app.core.logger import log_async_execution_time
-from app.database.crud.post import PostService
 from app.database.crud.request_filter import RequestFiltersService
 from app.database.db.session import get_async_db
 from app.database.enums import RequestStage
@@ -93,9 +92,9 @@ async def run_flow(filters: Filters, user_uuid: str, editable_message_id: int) -
         )
         return result_state
     except Exception:
+        # Leave the rows in place. A send failure can happen after some albums
+        # were already delivered, and those messages still have a publish button.
         async with get_async_db() as db:
-            post_service = PostService(db)
-            await post_service.delete_all_posts_for_request(request.id)
             requests_service = RequestFiltersService(db)
             await requests_service.set_request_stage(request.id, RequestStage.FAILED)
         raise

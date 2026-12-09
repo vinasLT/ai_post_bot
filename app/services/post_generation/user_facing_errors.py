@@ -75,6 +75,10 @@ def generation_exception_message(message: str) -> str:
         return "The request took too long and was stopped. Please try again."
     if "openai" in lowered or "api key" in lowered:
         return "The AI service is temporarily unavailable. Please try again later."
+    if "no longer available" in lowered:
+        return "This post is no longer available. Generate it again, then publish."
+    if "has no images" in lowered:
+        return "This post has no images to publish. Generate it again."
 
     return text
 
@@ -82,7 +86,10 @@ def generation_exception_message(message: str) -> str:
 def format_telegram_error(error_message: str, request_id: int | None) -> str:
     """Format an error notification for Telegram."""
     body = generation_exception_message(error_message)
-    lines = ["❌ We could not finish generating your posts.", "", body]
+    if body.lower().startswith("this post"):
+        lines = [f"❌ {body}"]
+    else:
+        lines = ["❌ We could not finish generating your posts.", "", body]
     if request_id is not None:
         lines.extend(["", f"Reference: request #{request_id}"])
     return "\n".join(lines)

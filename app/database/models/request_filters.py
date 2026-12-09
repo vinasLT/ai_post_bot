@@ -34,7 +34,9 @@ class RequestFilters(Base):
 
     stage: Mapped[RequestStage] = mapped_column(Enum(RequestStage),nullable=True)
 
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=datetime.now(UTC))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC)
+    )
 
     posts: Mapped[list["Post"]] = relationship(
         "Post",
