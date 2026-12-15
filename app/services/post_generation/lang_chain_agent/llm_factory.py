@@ -14,7 +14,7 @@ def get_chat_openai(**kwargs) -> ChatOpenAI:
 
 
 def get_lot_chooser_llm() -> ChatOpenAI:
-    return get_chat_openai(model="gpt-6.1-terra", reasoning_effort="medium")
+    return get_chat_openai(model="gpt-6-luna", reasoning_effort="medium")
 
 
 def get_image_processing_llm() -> ChatOpenAI:
@@ -22,4 +22,4 @@ def get_image_processing_llm() -> ChatOpenAI:
 
 
 def get_choose_final_lots_llm() -> ChatOpenAI:
-    return get_chat_openai(model="gpt-6.1-terra", reasoning_effort="medium")
+    return get_chat_openai(model="gpt-6-luna", reasoning_effort="medium")
