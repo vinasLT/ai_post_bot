@@ -91,8 +91,8 @@ async def choose_final_lots_node(state: AgentsState, runtime: Runtime[AgentsRunt
         "▶️ Approximately 2-4 min left",
         user_uuid=runtime.context["user_uuid"],
     )
-    image_descriptions = state["cumulated_images_description"]
-    lot_chooser_result = state["cumulated_lots"]
+    image_descriptions = state.get("cumulated_images_description") or []
+    lot_chooser_result = state.get("cumulated_lots") or []
     final_agent_messages = state.get("final_agent_messages", [])
 
     descriptions_for_lots_raw = []

@@ -14,7 +14,11 @@ from app.database.db.session import get_async_db
 from app.services.post_generation.lang_chain_agent.llm_factory import get_lot_chooser_llm
 from app.services.post_generation.lang_chain_agent.schemas import get_agent_result_parser, AgentResult
 from app.services.post_generation.lang_chain_agent.state_context import AgentsState, AgentsRuntimeContext
-from app.services.post_generation.lang_chain_agent.tools import get_instructions, get_page_of_lots
+from app.services.post_generation.lang_chain_agent.tools import (
+    NO_MORE_PAGES,
+    get_instructions,
+    get_page_of_lots,
+)
 from app.services.post_generation.lang_chain_agent.utils import GeneratePostUtils
 from app.services.post_generation.user_facing_errors import lot_chooser_failed_message
 
@@ -46,7 +50,9 @@ def _build_lot_chooser_base_messages(
                 f"Pick the best qualifying lots using these filters: {filters_json}\n"
                 f"Return up to {max_lots} unique lots when that many qualify (minimum target: {min_lots}).\n"
                 f"If you have reviewed fewer than {min_lots} qualifying lots so far, call get_page_of_lots "
-                f"for the next page before answering.\n"
+                f"for the next page before answering, unless a tool result contains {NO_MORE_PAGES}.\n"
+                f"If a tool result contains {NO_MORE_PAGES}, stop searching and answer with the lots already found. "
+                f"If none qualify, set is_error=true.\n"
                 f"Each lot_id must appear exactly once. Never use lot_id 0, placeholders, or duplicate ids.\n"
                 f"If fewer than {min_lots} lots qualify across all available pages, return every qualifying lot "
                 f"with is_error=false (do not pad the list).\n"
@@ -54,6 +60,18 @@ def _build_lot_chooser_base_messages(
             )
         ),
     ]
+
+
+def search_exhausted(messages: list[BaseMessage]) -> bool:
+    for message in messages:
+        content = getattr(message, "content", "")
+        if isinstance(content, str) and NO_MORE_PAGES in content:
+            return True
+        if isinstance(content, list):
+            for part in content:
+                if NO_MORE_PAGES in (part if isinstance(part, str) else str(part)):
+                    return True
+    return False
 
 
 def _has_invalid_lot_ids(parsed: AgentResult) -> bool:
@@ -171,21 +189,51 @@ async def lot_chooser_agent_node(state: AgentsState, runtime: Runtime[AgentsRunt
     validation_errors: list[str] = []
     attempts = 3
     messages: list[BaseMessage] = list(base_messages)
+    exhausted = search_exhausted(messages)
+    exhaust_note: list[BaseMessage] = []
+
+    if exhausted:
+        async with get_async_db() as db:
+            saved_ids = sorted(
+                await PostService(db).get_lot_ids_for_request(runtime.context["request_id"])
+            )
+        if not saved_ids:
+            return {
+                "is_error": True,
+                "error_message": _lot_chooser_user_error(
+                    state,
+                    min_lots_required,
+                    agent_reason="No auction lots matched these filters",
+                ),
+            }
+        exhaust_note = [
+            HumanMessage(
+                content=(
+                    f"{NO_MORE_PAGES}. Do not call tools. "
+                    f"Choose only from these saved lot_ids: {saved_ids}."
+                )
+            )
+        ]
+        messages.extend(exhaust_note)
 
     for _ in range(attempts):
-        ai = await llm.bind_tools(lot_chooser_tools).ainvoke(messages)
+        prior_ai: list[BaseMessage] = []
+        if not exhausted:
+            ai = await llm.bind_tools(lot_chooser_tools).ainvoke(messages)
 
-        if getattr(ai, "tool_calls", None):
-            return {"messages": [ai]}
+            if getattr(ai, "tool_calls", None):
+                return {"messages": [ai]}
+
+            prior_ai = [ai]
 
         try:
-            parsed = await structured_llm.ainvoke(messages + [ai, correction_guard] + feedback_messages)
+            parsed = await structured_llm.ainvoke(messages + prior_ai + [correction_guard] + feedback_messages)
         except Exception as e:
             validation_errors.append(str(e))
             feedback_messages.append(
                 HumanMessage(content=f"Your response failed validation: {e}. Fix schema violations and try again.")
             )
-            messages = list(base_messages) + [ai, correction_guard] + feedback_messages
+            messages = list(base_messages) + exhaust_note + prior_ai + [correction_guard] + feedback_messages
             continue
 
         if not parsed.lots and not parsed.is_error:
@@ -198,7 +246,7 @@ async def lot_chooser_agent_node(state: AgentsState, runtime: Runtime[AgentsRunt
                     )
                 )
             )
-            messages = list(base_messages) + [ai, correction_guard] + feedback_messages
+            messages = list(base_messages) + exhaust_note + prior_ai + [correction_guard] + feedback_messages
             continue
 
         if parsed.is_error and not parsed.lots:
@@ -211,7 +259,7 @@ async def lot_chooser_agent_node(state: AgentsState, runtime: Runtime[AgentsRunt
                     )
                 )
             )
-            messages = list(base_messages) + [ai, correction_guard] + feedback_messages
+            messages = list(base_messages) + exhaust_note + prior_ai + [correction_guard] + feedback_messages
             continue
 
         if _has_invalid_lot_ids(parsed):
@@ -225,7 +273,7 @@ async def lot_chooser_agent_node(state: AgentsState, runtime: Runtime[AgentsRunt
                     )
                 )
             )
-            messages = list(base_messages) + [ai, correction_guard] + feedback_messages
+            messages = list(base_messages) + exhaust_note + prior_ai + [correction_guard] + feedback_messages
             continue
 
         try:
@@ -235,7 +283,7 @@ async def lot_chooser_agent_node(state: AgentsState, runtime: Runtime[AgentsRunt
             feedback_messages.append(
                 await _lot_id_validation_feedback(runtime.context["request_id"], e)
             )
-            messages = list(base_messages) + [ai, correction_guard] + feedback_messages
+            messages = list(base_messages) + exhaust_note + prior_ai + [correction_guard] + feedback_messages
             continue
         except Exception as e:
             return {
@@ -246,6 +294,16 @@ async def lot_chooser_agent_node(state: AgentsState, runtime: Runtime[AgentsRunt
                     validation_errors=[str(e)],
                 ),
             }
+
+    if exhausted:
+        return {
+            "is_error": True,
+            "error_message": _lot_chooser_user_error(
+                state,
+                min_lots_required,
+                validation_errors=validation_errors,
+            ),
+        }
 
     fallback_nudge = HumanMessage(
         content="You could not satisfy the schema yet. Call the available tools now to fetch or refine lots, then return a corrected object strictly matching the schema."
@@ -302,13 +360,12 @@ async def lot_chooser_agent_node(state: AgentsState, runtime: Runtime[AgentsRunt
 
 
 def tools_router(state: AgentsState) -> str | None:
+    if state.get("is_error", False):
+        return "send_error_to_user"
     messages = state.get("messages", [])
-    is_error = state.get("is_error", False)
     if not messages:
         return "process_image"
     last = messages[-1]
     if isinstance(last, AIMessage) and getattr(last, "tool_calls", None):
         return "tools_node"
-    elif is_error:
-        return 'send_error_to_user'
     return "process_image"

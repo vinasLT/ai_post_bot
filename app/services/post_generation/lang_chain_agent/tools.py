@@ -24,6 +24,45 @@ TransmissionEnum = Literal["Automatic", "Manual"]
 StatusEnum = Literal["Run & Drive", "Starts", "Stationary"]
 DriveEnum = Literal["Front Wheel Drive", "Rear Wheel Drive", "All Wheel Drive"]
 
+NO_MORE_PAGES = "NO_MORE_PAGES"
+MAX_LOT_PAGES = 20
+
+
+def more_pages_available(page: int, total_pages: int) -> bool:
+    """True when another page is still inside the reported catalog and the per-search cap."""
+    if page >= MAX_LOT_PAGES:
+        return False
+    if total_pages > 0 and page >= total_pages:
+        return False
+    return True
+
+
+def stop_paging_message(*, page: int, total_pages: int, reason: str) -> str:
+    reported = str(total_pages) if total_pages > 0 else "unknown"
+    return (
+        f"{NO_MORE_PAGES}. Do not call get_page_of_lots again. {reason} "
+        f"Current page: {page}. Total pages reported: {reported}. "
+        "Return the qualifying lots already saved in this request. "
+        "If none were saved, set is_error=true and explain that no lots matched these filters."
+    )
+
+
+def next_page_message(
+    *,
+    page: int,
+    total_pages: int,
+    page_lot_count: int,
+    removed_by_time_filter: int,
+    reason: str,
+) -> str:
+    reported = str(total_pages) if total_pages > 0 else "unknown"
+    return (
+        f"No new lots on page {page}. {page_lot_count} lots were found, but {reason} "
+        f"(removed by time filter: {removed_by_time_filter}). "
+        f"You may request page {page + 1} only. Do not skip pages. "
+        f"Current page: {page} of {reported}."
+    )
+
 
 @tool()
 async def get_page_of_lots(
@@ -73,6 +112,14 @@ async def get_page_of_lots(
     if auction_date_to is not None:
         datetime.fromisoformat(auction_date_to)
 
+    if page > MAX_LOT_PAGES:
+        logger.warning(f"Refusing lot page {page}; limit is {MAX_LOT_PAGES}")
+        return stop_paging_message(
+            page=page,
+            total_pages=0,
+            reason=f"Page {page} is past the {MAX_LOT_PAGES}-page limit for one search.",
+        )
+
     site_norm = site.lower() if site else site
 
     filters = Filters(
@@ -118,25 +165,33 @@ async def get_page_of_lots(
     skip_lot_ids = set(repeated_lot_ids) | existing_lot_ids
 
     page_lot_count = len(lot_ids)
+    total_pages = int(getattr(response.pagination, "pages", 0) or 0)
 
-    def get_error_message(removed_by_time_filter: int, reason: str) -> str:
-        return (
-            f"No new lots on this page. {page_lot_count} lots were found, but {reason} "
-            f"(removed by time filter: {removed_by_time_filter}). Try page {page + 1}. "
-            f"If there are still no new lots for several pages, jump to {page + 8} or to the last page {response.pagination.pages}. "
-            f"Pagination: {Serializer.generate_text_for_pagination(response.pagination)}."
-        )
+    def finish_or_continue(removed_by_time_filter: int, reason: str) -> str:
+        if more_pages_available(page, total_pages):
+            return next_page_message(
+                page=page,
+                total_pages=total_pages,
+                page_lot_count=page_lot_count,
+                removed_by_time_filter=removed_by_time_filter,
+                reason=reason,
+            )
+        return stop_paging_message(page=page, total_pages=total_pages, reason=reason)
 
     if not lot_ids:
         logger.warning(f"Auction API returned no lots for filters: {filters}, page={page}")
-        return get_error_message(lots_removed_by_time_filter, "the API returned an empty page")
+        return stop_paging_message(
+            page=page,
+            total_pages=total_pages,
+            reason="The auction API returned an empty page, so there are no further lots.",
+        )
 
     if repeated_lot_ids and all(lot_id in skip_lot_ids for lot_id in lot_ids):
         logger.warning(
             f"All lots on page already sent to user (completed requests): {filters}, "
             f"page={page}, repeated={len(repeated_lot_ids)}"
         )
-        return get_error_message(lots_removed_by_time_filter, "they were already sent to this user")
+        return finish_or_continue(lots_removed_by_time_filter, "they were already sent to this user")
 
     unique_lots = []
     seen_lot_ids: set[int] = set()
@@ -165,7 +220,7 @@ async def get_page_of_lots(
             f"skipped_sent={len(repeated_lot_ids)}, skipped_current_request={len(existing_lot_ids)}, "
             f"removed_by_time={lots_removed_by_time_filter}"
         )
-        return get_error_message(
+        return finish_or_continue(
             lots_removed_by_time_filter,
             "they were already sent, already fetched in this request, or removed by the time filter",
         )
@@ -200,17 +255,30 @@ async def get_page_of_lots(
 
     saved_lots = [lot for lot, _ in lots_with_calculator] if lots_with_calculator else []
     if not saved_lots:
-        return get_error_message(
+        return finish_or_continue(
             lots_removed_by_time_filter,
             "calculator data was missing so none of the lots could be saved",
         )
 
     lots_serialized = Serializer.transform_lots_for_ai(saved_lots)
 
+    if more_pages_available(page, total_pages):
+        page_note = (
+            "Request the next page if you still need more qualifying lots."
+            if len(unique_lots) <= 5
+            else ""
+        )
+    else:
+        page_note = stop_paging_message(
+            page=page,
+            total_pages=total_pages,
+            reason="This is the last page available for these filters.",
+        )
+
     response_text = (
         f"Pagination: {Serializer.generate_text_for_pagination(response.pagination)}\n\n"
         f"Response: {lots_serialized}\n"
-        f"{'Request next page to got more lots' if len(unique_lots) <= 5 else ''}"
+        f"{page_note}"
     )
     return response_text
 
