@@ -1,7 +1,7 @@
 import json
 from typing import Any
 
-from langchain_core.messages import SystemMessage, BaseMessage, HumanMessage, AIMessage
+from langchain_core.messages import SystemMessage, BaseMessage, HumanMessage, AIMessage, ToolMessage
 from langchain_core.tools import BaseTool
 
 from langgraph.runtime import Runtime
@@ -63,14 +63,20 @@ def _build_lot_chooser_base_messages(
 
 
 def search_exhausted(messages: list[BaseMessage]) -> bool:
+    """True only after a tool result says the catalog is finished.
+
+    The prompt mentions the stop marker on purpose, so instructions must not count.
+    """
     for message in messages:
-        content = getattr(message, "content", "")
+        if not isinstance(message, ToolMessage):
+            continue
+        content = message.content
         if isinstance(content, str) and NO_MORE_PAGES in content:
             return True
-        if isinstance(content, list):
-            for part in content:
-                if NO_MORE_PAGES in (part if isinstance(part, str) else str(part)):
-                    return True
+        if isinstance(content, list) and any(
+            NO_MORE_PAGES in (part if isinstance(part, str) else str(part)) for part in content
+        ):
+            return True
     return False
 
 

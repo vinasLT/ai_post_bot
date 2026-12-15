@@ -41,3 +41,6 @@ def test_search_exhausted_reads_the_stop_marker():
         [ToolMessage(content=f"{NO_MORE_PAGES}. Do not call get_page_of_lots again.", tool_call_id="1")]
     )
     assert search_exhausted([HumanMessage(content="keep going")]) is False
+    assert search_exhausted(
+        [HumanMessage(content=f"Stop only when a tool result contains {NO_MORE_PAGES}.")]
+    ) is False
