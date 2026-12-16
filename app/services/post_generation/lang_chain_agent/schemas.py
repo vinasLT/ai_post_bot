@@ -62,16 +62,19 @@ def get_agent_result_parser(lots_min: int, lots_max: int) -> type[AgentResult]:
 
 
 def get_final_lots_response_schema(min_lots: int, max_lots: int) -> type[BaseModel]:
-    """Final lot selection structured output with min_lots <= count <= max_lots."""
+    """Final lot selection. Prefer min_lots when they qualify, but do not require padding."""
 
     class FinalLotsResponse(BaseModel):
         model_config = ConfigDict(extra="forbid")
 
         lot_ids: list[int] = Field(
             ...,
-            min_length=min_lots,
+            min_length=1,
             max_length=max_lots,
-            description="Unique lot ids, ordered best to worst",
+            description=(
+                f"Unique lot ids, ordered best to worst. "
+                f"Prefer {min_lots} when that many qualify. Never repeat an id."
+            ),
         )
         is_need_more_lots: bool = Field(
             False,
@@ -91,11 +94,9 @@ def get_final_lots_response_schema(min_lots: int, max_lots: int) -> type[BaseMod
                     continue
                 seen.add(lot_id)
                 unique_ids.append(lot_id)
+            if not unique_ids:
+                raise ValueError("lot_ids must contain at least one unique positive id")
             self.lot_ids = unique_ids
-            if len(self.lot_ids) < min_lots:
-                raise ValueError(
-                    f"lot_ids must contain at least {min_lots} unique values after deduplication"
-                )
             return self
 
     return FinalLotsResponse

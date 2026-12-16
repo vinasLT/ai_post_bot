@@ -26,8 +26,10 @@ def _build_choose_final_lots_messages(
             content=(
                 "Choose the best lots based on the following descriptions:\n"
                 f"{descriptions_for_lots}\n\n"
-                f"Return between {min_lots_amount} and {final_lots_amount} lots, ordered from best to worst.\n"
-                "Each lot_id must appear exactly once.\n"
+                f"Return up to {final_lots_amount} unique lot ids from the list above, ordered from best to worst.\n"
+                f"Prefer {min_lots_amount} when that many qualify. "
+                "If fewer qualify, return every suitable lot. Each lot_id must appear exactly once. "
+                "Do not pad the list with duplicates.\n"
                 "Do not request more inventory; send the best available lots from the list below."
             )
         ),
@@ -38,7 +40,6 @@ async def _invoke_final_lots_llm(
     messages: list,
     response_schema: type[BaseModel],
     *,
-    min_lots_amount: int,
     max_attempts: int = 3,
 ) -> BaseModel:
     llm = get_choose_final_lots_llm()
@@ -52,15 +53,15 @@ async def _invoke_final_lots_llm(
         except ValidationError as exc:
             if attempt + 1 >= max_attempts:
                 raise ValueError(
-                    f"Final lot selection returned an invalid list. "
-                    f"Need between {min_lots_amount} and the available pool size. "
-                    f"Details: {exc.errors()[0]['msg'] if exc.errors() else exc}"
+                    "Final lot selection could not choose cars from the lots already found. "
+                    "Please try generating again."
                 ) from exc
             feedback.append(
                 HumanMessage(
                     content=(
-                        f"Your previous answer failed validation: {exc}. "
-                        f"Return between {min_lots_amount} unique lot_ids from the provided list."
+                        "Your previous answer had no usable lot ids. "
+                        "Return the suitable ids from the provided list, each exactly once. "
+                        "Do not repeat an id to make the list longer."
                     )
                 )
             )
@@ -74,13 +75,15 @@ async def _invoke_final_lots_llm(
                 HumanMessage(
                     content=(
                         "Your previous answer was malformed. "
-                        f"Return a JSON object with a lot_ids array containing "
-                        f"between {min_lots_amount} unique integer ids from the list above."
+                        "Return a JSON object with a lot_ids array of unique integer ids from the list above."
                     )
                 )
             )
 
-    raise ValueError("Final lot selection failed after several attempts.")
+    raise ValueError(
+        "Final lot selection could not choose cars from the lots already found. "
+        "Please try generating again."
+    )
 
 
 @log_async_execution_time("Choose final lots")
@@ -139,6 +142,12 @@ async def choose_final_lots_node(state: AgentsState, runtime: Runtime[AgentsRunt
     descriptions_for_lots = "\n\n".join(descriptions_for_lots_raw)
     final_lots_amount = min(available_count, max_target)
     min_lots_amount = min(min_target, final_lots_amount)
+    allowed_ids = {
+        lot.lot_id
+        for img_desc in image_descriptions
+        for lot in lot_chooser_result
+        if lot.lot_id == img_desc.lot_id
+    }
 
     messages = _build_choose_final_lots_messages(
         final_agent_messages,
@@ -148,14 +157,43 @@ async def choose_final_lots_node(state: AgentsState, runtime: Runtime[AgentsRunt
     )
 
     response_schema = get_final_lots_response_schema(min_lots_amount, final_lots_amount)
-    try:
-        response = await _invoke_final_lots_llm(
-            messages,
-            response_schema,
-            min_lots_amount=min_lots_amount,
-        )
-    except ValueError as exc:
-        return {"is_error": True, "error_message": str(exc)}
+    pool_feedback: list[HumanMessage] = []
+    response = None
+    for attempt in range(2):
+        try:
+            response = await _invoke_final_lots_llm(
+                messages + pool_feedback,
+                response_schema,
+            )
+        except ValueError:
+            return {
+                "is_error": True,
+                "error_message": (
+                    "Final lot selection could not choose cars from the lots already found. "
+                    "Please try generating again."
+                ),
+            }
+        if response.lot_ids and set(response.lot_ids).issubset(allowed_ids):
+            break
+        if attempt == 0:
+            pool_feedback = [
+                HumanMessage(
+                    content=(
+                        "Your lot ids were empty or were not in the list above. "
+                        "Return only ids from that list, each exactly once. "
+                        "If fewer qualify, return those ids and do not invent or repeat any."
+                    )
+                )
+            ]
+            response = None
+    if response is None or not response.lot_ids or not set(response.lot_ids).issubset(allowed_ids):
+        return {
+            "is_error": True,
+            "error_message": (
+                "Final lot selection could not choose cars from the lots already found. "
+                "Please try generating again."
+            ),
+        }
 
     ai_msg = AIMessage(content=response.model_dump_json())
 

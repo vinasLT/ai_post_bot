@@ -11,10 +11,9 @@ from app.services.post_generation.lang_chain_agent.utils import GeneratePostUtil
 @log_async_execution_time('Sending lots to user')
 async def send_lots_to_user_node(state: AgentsState, runtime: Runtime[AgentsRuntimeContext]):
     final_lot_ids = state.get("final_lot_ids", [])
-    min_lots = runtime.context["min_lots_count"]
-    if len(final_lot_ids) < min_lots:
+    if not final_lot_ids:
         raise ValueError(
-            f"Only {len(final_lot_ids)} lots could be selected; at least {min_lots} are required."
+            "Final lot selection did not return any cars. Please try generating again."
         )
 
     request_id = runtime.context["request_id"]

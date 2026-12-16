@@ -104,12 +104,22 @@ def get_default_filters() -> dict[str, Any]:
     }
 
 def transform_auction_date_to_range(auction_date: str) -> dict[str, Any]:
-    """Transform auction date to range"""
+    """Turn a date preset into an inclusive search window.
+
+    The provider treats both ends as timestamps. A same-day preset must end at
+    the next midnight, or the window is a single instant and matches no lots.
+    """
     today = datetime.date.today()
     if auction_date == "Only today":
-        return {'auction_date_from': str(today), 'auction_date_to': str(today)}
+        return {
+            'auction_date_from': str(today),
+            'auction_date_to': str(today + datetime.timedelta(days=1)),
+        }
     elif auction_date == "From Today to Tomorrow":
-        return {'auction_date_from': str(today), 'auction_date_to': str(today + datetime.timedelta(days=1))}
+        return {
+            'auction_date_from': str(today),
+            'auction_date_to': str(today + datetime.timedelta(days=2)),
+        }
     else:
         return {'auction_date_from': None, 'auction_date_to': None}
 
